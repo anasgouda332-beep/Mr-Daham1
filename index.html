@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>أراضيك — Ripple Click Effect + Cesium</title>
+
+    <!-- Cesium + Turf -->
+    <script src="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Cesium.js"></script>
+    <link
+      href="https://cesium.com/downloads/cesiumjs/releases/1.114/Build/Cesium/Widgets/widgets.css"
+      rel="stylesheet"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+
+    <style>
+      html,
+      body,
+      #cesiumContainer {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #000;
+      }
+      body {
+        font-family: "Tajawal", sans-serif;
+      }
+
+      #searchBox {
+        position: absolute;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 9999;
+        width: 420px;
+        background: rgba(0, 0, 0, 0.85);
+        border-radius: 40px;
+        padding: 10px 14px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border: 2px solid rgba(0, 255, 133, 0.12);
+      }
+      #searchInput {
+        flex: 1;
+        background: transparent;
+        border: 0;
+        outline: 0;
+        color: #fff;
+        font-size: 18px;
+        padding: 6px;
+      }
+
+      #centerOverlay {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%) scale(0.9);
+        z-index: 10002;
+        text-align: center;
+        color: #fff;
+        pointer-events: none;
+        opacity: 0;
+        transition: all 0.45s cubic-bezier(0.2, 0.9, 0.2, 1);
+        /* -webkit-backdrop-clip: padding-box; */
+        /* backdrop-filter: blur(6px); */
+      }
+      #centerOverlay.show {
+        opacity: 1;
+        transform: translate(-50%, -50%) scale(1);
+      }
+
+      #centerOverlay .big {
+        font-size: 110px;
+        font-weight: 900;
+        line-height: 0.9;
+        background: linear-gradient(135deg, #00ff85, #00ffff);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        text-shadow: 0 12px 30px rgba(0, 255, 150, 0.12);
+      }
+      #centerOverlay .unit {
+        font-size: 22px;
+        margin-top: 6px;
+        color: #d6fbe9;
+      }
+      #centerOverlay .name {
+        font-size: 22px;
+        margin-top: 8px;
+      }
+      #centerOverlay .status {
+        font-size: 26px;
+        margin-top: 10px;
+        font-weight: 800;
+      }
+
+      #rippleLayer {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        z-index: 10001;
+      }
+
+      .ripple-wrapper {
+        position: absolute;
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+        width: 0;
+        height: 0;
+      }
+      .ripple {
+        position: absolute;
+        border-radius: 50%;
+        border: 2px solid rgba(0, 255, 133, 0.9);
+        box-shadow: 0 8px 30px rgba(0, 255, 133, 0.12),
+          inset 0 0 30px rgba(0, 255, 200, 0.04);
+        transform: scale(0);
+        opacity: 1;
+        animation: rippleScale 1s cubic-bezier(0.2, 0.9, 0.2, 1) forwards;
+      }
+      .ripple.r2 {
+        border-color: rgba(0, 255, 255, 0.6);
+        animation-delay: 0.12s;
+        animation-duration: 1.2s;
+      }
+      .pulse {
+        position: absolute;
+        border-radius: 50%;
+        background: rgba(0, 255, 133, 0.18);
+        transform: scale(0);
+        animation: pulseScale 0.9s cubic-bezier(0.2, 0.9, 0.2, 1) forwards;
+      }
+
+      @keyframes rippleScale {
+        to {
+          transform: scale(8);
+          opacity: 0;
+        }
+      }
+      @keyframes pulseScale {
+        30% {
+          transform: scale(0.6);
+          opacity: 0.65;
+        }
+        to {
+          transform: scale(2);
+          opacity: 0;
+        }
+      }
+
+      @media (max-width: 720px) {
+        #centerOverlay .big {
+          font-size: 72px;
+        }
+        #centerOverlay .unit {
+          font-size: 18px;
+        }
+        #centerOverlay .name {
+          font-size: 18px;
+        }
+        #centerOverlay .status {
+          font-size: 20px;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="cesiumContainer"></div>
+
+    <div id="searchBox">
+      <span style="font-size: 20px">🔍</span>
+      <input id="searchInput" placeholder="اكتب رقم القطعة واضغط Enter" />
+    </div>
+
+    <div id="rippleLayer"></div>
+
+    <div id="centerOverlay">
+      <div class="big" id="centerBig">٠٠٠</div>
+      <div class="unit" id="centerUnit">متر مربع</div>
+      <div class="name" id="centerName">قطعة رقم ٠٠٠</div>
+      <div class="status" id="centerStatus" style="color: #00ff85">متاح</div>
+    </div>
+
+    <script>
+      Cesium.Ion.defaultAccessToken =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJkNDRlZjBjYy03ZGQxLTQwZDMtYjkxMC05NGQ2ZjdmMTMzODkiLCJpZCI6MzY1MDc5LCJpYXQiOjE3NjQ0MzQyMjF9.ena6OQXg4tPSBCcQVse3qDeBSiXTD52VNjWOAZ0oP5c";
+
+      const viewer = new Cesium.Viewer("cesiumContainer", {
+        terrain: Cesium.Terrain.fromWorldTerrain(),
+        baseLayerPicker: false,
+        animation: false,
+        timeline: false,
+        fullscreenButton: false,
+        geocoder: false,
+        homeButton: false,
+        sceneModePicker: false,
+        navigationHelpButton: false,
+        infoBox: false,
+        selectionIndicator: false,
+      });
+
+      viewer.scene.backgroundColor = Cesium.Color.BLACK;
+
+      let allEntities = [];
+      let highlighted = null;
+      const showDistance = 700;
+
+      function toArabic(n) {
+        return n.toString().replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[d]);
+      }
+      function arToEn(s) {
+        return s
+          .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+          .replace(/[^\d]/g, "");
+      }
+
+      Cesium.GeoJsonDataSource.load("land_final.geojson", {
+        clampToGround: true,
+      }).then((ds) => {
+        viewer.dataSources.add(ds);
+
+        ds.entities.values.forEach((ent) => {
+          if (!ent.polygon) return;
+
+          const pos = ent.polygon.hierarchy.getValue().positions;
+          const center = Cesium.BoundingSphere.fromPoints(pos).center;
+          ent._center = center;
+
+          // area
+          const coords = pos.map((p) => {
+            const c = Cesium.Cartographic.fromCartesian(p);
+            return [
+              Cesium.Math.toDegrees(c.longitude),
+              Cesium.Math.toDegrees(c.latitude),
+            ];
+          });
+          coords.push(coords[0]);
+          ent._area = Math.round(turf.area(turf.polygon([coords])));
+
+          // ✔ الرقم الصحيح للقطعة (تعديل مهم)
+          ent._num = ent.properties.id.getValue();
+
+          ent._status = ent.properties.status.getValue() || "متاح";
+
+          const color = ent._status === "مباع" ? "#ff3355" : "#00ff85";
+          ent.polygon.material =
+            Cesium.Color.fromCssColorString(color).withAlpha(0.5);
+          ent.polygon.outline = true;
+          ent.polygon.outlineColor = Cesium.Color.fromCssColorString(color);
+          ent.polygon.outlineWidth = 3;
+
+          ent.billboard = {
+            image: createLabelCanvas(ent._num, ent._area, ent._status, color),
+            position: center,
+            verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Infinity,
+            scale: 1.6,
+            show: false,
+          };
+
+          allEntities.push(ent);
+        });
+
+        // fly to all
+        let allPos = [];
+        ds.entities.values.forEach((e) => {
+          if (e.polygon)
+            allPos.push(...e.polygon.hierarchy.getValue().positions);
+        });
+        const sphere = Cesium.BoundingSphere.fromPoints(allPos);
+        viewer.camera.flyToBoundingSphere(sphere, {
+          duration: 1.2,
+          offset: new Cesium.HeadingPitchRange(0, -1, 700),
+        });
+      });
+
+      // label box
+      function createLabelCanvas(num, area, status, color) {
+        const canvas = document.createElement("canvas");
+        canvas.width = 420;
+        canvas.height = 220;
+        const c = canvas.getContext("2d");
+
+        c.fillStyle = "rgba(0,0,0,0.95)";
+        roundRect(c, 12, 12, 396, 196, 28);
+        c.fill();
+
+        c.strokeStyle = color;
+        c.lineWidth = 8;
+        roundRect(c, 12, 12, 396, 196, 28);
+        c.stroke();
+
+        c.fillStyle = "#fff";
+        c.font = "bold 110px Tajawal";
+        c.textAlign = "center";
+        c.fillText(toArabic(num), 210, 78);
+
+        c.font = "36px Tajawal";
+        c.fillStyle = "#ddd";
+        c.fillText(Math.round(area) + " م²", 210, 140);
+
+        c.font = "bold 36px Tajawal";
+        c.fillStyle = color;
+        c.fillText(status, 210, 186);
+
+        return canvas;
+      }
+
+      function roundRect(ctx, x, y, w, h, r) {
+        if (w < 2 * r) r = w / 2;
+        if (h < 2 * r) r = h / 2;
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+
+      // show labels by camera distance
+      viewer.scene.postRender.addEventListener(() => {
+        const camPos = viewer.camera.position;
+        allEntities.forEach((ent) => {
+          const d = Cesium.Cartesian3.distance(camPos, ent._center);
+          ent.billboard.show = d < showDistance;
+        });
+      });
+
+      // search
+      document
+        .getElementById("searchInput")
+        .addEventListener("keydown", (e) => {
+          if (e.key !== "Enter") return;
+
+          const q = arToEn(e.target.value.trim());
+          const f = allEntities.find((e) => "" + e._num == "" + q);
+
+          if (!f) {
+            alert("القطعة غير موجودة");
+            return;
+          }
+
+          showDetails(f);
+          viewer.camera.flyTo({
+            destination: new Cesium.Cartesian3(
+              f._center.x,
+              f._center.y,
+              f._center.z + 150
+            ),
+            orientation: { pitch: Cesium.Math.toRadians(-60) },
+            duration: 1.2,
+          });
+        });
+
+      // details overlay
+      const overlay = document.getElementById("centerOverlay");
+      const bigNum = document.getElementById("centerBig");
+      const bigName = document.getElementById("centerName");
+      const bigStatus = document.getElementById("centerStatus");
+
+      function showDetails(ent) {
+        bigNum.textContent = toArabic(ent._area);
+        bigName.textContent = "قطعة رقم " + toArabic(ent._num);
+        bigStatus.textContent = ent._status;
+        bigStatus.style.color = ent._status === "مباع" ? "#ff3366" : "#00ff85";
+        overlay.classList.add("show");
+      }
+    </script>
+  </body>
+</html>
